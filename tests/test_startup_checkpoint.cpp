@@ -359,3 +359,105 @@ TEST_CASE("startup checkpoint: an old-format store loads, and old binaries can r
     CHECK(now.value("record_count", static_cast<uint64_t>(0)) == 3);
     CHECK(now.contains("verified_mac"));
 }
+
+// ---- Replay order ----------------------------------------------------------
+// The chainstore is in arrival order, which has children ahead of their
+// parents after a sync or an orphan attach. Replay used to retry such records
+// in repeated passes, each retry paying the v4 signature check before the
+// parent lookup (a 47k-record store took ~1,600 passes and hours).
+
+namespace {
+
+std::vector<KeyspaceBlock> storedBlocks(const Dir& d) {
+    KeyspaceChainStore store(d.path.string());
+    store.setTrustContext("v4=" + std::to_string(kActivation));
+    REQUIRE(store.open());
+    return store.allBlocks();
+}
+
+void writeStore(const Dir& d, const std::vector<KeyspaceBlock>& blocks) {
+    KeyspaceChainStore store(d.path.string());
+    store.setTrustContext("v4=" + std::to_string(kActivation));
+    REQUIRE(store.open());
+    for (const auto& b : blocks)
+        REQUIRE(store.appendBlock(b, KeyspaceChainStore::recordHash(b.header), b.header.prev_hash));
+    REQUIRE(store.flushMeta());
+}
+
+}  // namespace
+
+TEST_CASE("replay order: an out-of-order chainstore links in one pass with one verification per block",
+          "[startup_checkpoint][replay_order]") {
+    QuietLogs quiet;
+    const Key k = newKey();
+    constexpr int kN = 8;
+    Dir src("ord_src");
+    std::vector<std::string> ordered_chain;
+    std::string ordered_tip;
+    uint64_t h0 = 0;
+    {
+        auto nm = makeNode(src);
+        h0 = TA::chainSnapshot(*nm).height;
+        mintAttested(*nm, kN, k);
+        ordered_tip = TA::chainSnapshot(*nm).tip_hash;
+        ordered_chain = bestChainHashes(*nm);
+    }
+    auto blocks = storedBlocks(src);
+    REQUIRE(blocks.size() == kN);
+
+    SECTION("in file order: one pass") {
+        Dir d("ord_fwd");
+        writeStore(d, blocks);
+        auto nm = makeNode(d);
+        CHECK(TA::lastReplayUnlinked(*nm) == 0);
+        CHECK(TA::lastReplayPasses(*nm) == 1);
+        CHECK(TA::lastReplayAttempts(*nm) == kN);
+    }
+
+    SECTION("fully reversed (every child before its parent): still one pass, same chain") {
+        Dir d("ord_rev");
+        std::vector<KeyspaceBlock> rev(blocks.rbegin(), blocks.rend());
+        writeStore(d, rev);
+        auto nm = makeNode(d);
+        CHECK(TA::lastReplayTrusted(*nm) == 0);  // no checkpoint covers it: everything verified
+        CHECK(TA::lastReplayUnlinked(*nm) == 0);
+        CHECK(TA::lastReplayPasses(*nm) == 1);
+        CHECK(TA::lastReplayAttempts(*nm) == kN);  // one addBlock (one signature) per record
+        CHECK(TA::chainSnapshot(*nm).height == h0 + kN);
+        CHECK(TA::chainSnapshot(*nm).tip_hash == ordered_tip);
+        CHECK(bestChainHashes(*nm) == ordered_chain);
+    }
+
+    SECTION("shuffled, with an orphan whose parent is not stored: the orphan costs no verification") {
+        Dir fork("ord_fork");
+        const Key k2 = newKey();
+        {
+            auto nm = makeNode(fork);
+            mintAttested(*nm, 4, k2, 0x100);  // a side chain from genesis, other ranges
+        }
+        auto side = storedBlocks(fork);
+        REQUIRE(side.size() == 4);
+        Dir d("ord_orphan");
+        std::vector<KeyspaceBlock> mixed = {side[2]};  // its parent side[1] is never stored
+        for (int i : {5, 2, 7, 0, 6, 1, 4, 3}) mixed.push_back(blocks[i]);
+        writeStore(d, mixed);
+        auto nm = makeNode(d);
+        CHECK(TA::lastReplayUnlinked(*nm) == 1);
+        CHECK(TA::lastReplayPasses(*nm) == 2);  // one that links everything, one that finds nothing more
+        CHECK(TA::lastReplayAttempts(*nm) == kN);  // the orphan was never handed to addBlock
+        CHECK(TA::chainSnapshot(*nm).tip_hash == ordered_tip);
+    }
+
+    SECTION("a bad signature in a reversed store is still rejected, and bounds the work") {
+        Dir d("ord_bad");
+        auto bad = blocks;
+        auto& sig = bad[1].commitments.front().attestations.front().sig;  // second block
+        sig[sig.size() / 2] = sig[sig.size() / 2] == '1' ? '2' : '1';
+        std::vector<KeyspaceBlock> rev(bad.rbegin(), bad.rend());
+        writeStore(d, rev);
+        auto nm = makeNode(d);
+        CHECK(TA::chainSnapshot(*nm).height == h0 + 1);  // block 1 only: 2 is invalid, 3..8 lose their parent
+        CHECK(TA::lastReplayUnlinked(*nm) == kN - 1);
+        CHECK(TA::lastReplayAttempts(*nm) == 2);  // block 1 and the bad block 2; the rest were not verified
+    }
+}

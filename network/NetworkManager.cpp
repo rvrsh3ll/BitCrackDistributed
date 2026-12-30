@@ -15,6 +15,7 @@
 #include "SocketUtil.h"
 #include "BitCrackEngine.h"
 #include "AddressGenerator.h"
+#include "RewardAddress.h"
 #include "MessageHandler.h"
 #include "P2PKeyspaceManager.h"
 #include "EllipticCurve.h"
@@ -169,7 +170,7 @@ NetworkManager::NetworkManager(const Config& config, BitCrackEngine* engine)
 
     // Announce our reward address if configured
     if (!config_.reward_address.empty()) {
-        const std::string err = bitcoin_wallet_->addressError(config_.reward_address);
+        const std::string err = rewardAddressError(config_.reward_address);
         if (err.empty()) {
             reward_system_.setPeerRewardAddress(getLocalAlias(), config_.reward_address);
         } else {
@@ -193,6 +194,9 @@ NetworkManager::NetworkManager(const Config& config, BitCrackEngine* engine)
                  std::to_string(consensus_engine_.v4ActivationHeight()) + " (claim cap " +
                  std::to_string(consensus_v4::kMaxClaimKeys) + " keys, commit quorum " +
                  std::to_string(consensus_v4::kCommitQuorum) + " nodes)");
+    puzzle_address_rule_height_ = consensus_v4::puzzleAddressRuleHeight(config_.network.puzzle_address_rule_height);
+    Logger::info("Puzzle target addresses count as no reward address from block height " +
+                 std::to_string(puzzle_address_rule_height_));
 
     // Initialize persisted chainstore and work state holder
     chain_store_ = std::make_unique<KeyspaceChainStore>(config_.data_directory);
@@ -238,6 +242,17 @@ NetworkManager::NetworkManager(const Config& config, BitCrackEngine* engine)
         replayPersistedBlocks(legacy, "workstate");
         for (const auto& kb : legacy) {
             chain_store_->appendBlock(kb, ConsensusEngine::computeBlockHeaderHash(kb.header), kb.header.prev_hash);
+        }
+    }
+    // The workstate used to mirror every block. Once the chainstore holds at
+    // least as many, drop the mirror: it doubled the chain in memory and made
+    // every workstate save rewrite the whole chain.
+    if (work_state_ && chain_store_) {
+        const size_t mirrored = work_state_->blockCount();
+        if (mirrored > 0 && chain_store_->size() >= mirrored) {
+            work_state_->dropBlocks();
+            Logger::info("Workstate: dropped " + std::to_string(mirrored) +
+                         " mirrored blocks (the chainstore holds " + std::to_string(chain_store_->size()) + ")");
         }
     }
 
@@ -297,23 +312,8 @@ bool NetworkManager::start() {
            Logger::info("RewardSystem: starting fresh (no saved ledger found)");
        }
    
-       // Rebuild contributions from chainstore blocks to ensure consistency
-       if (chain_store_) {
-           auto blocks = chain_store_->allBlocks();
-           for (const auto& block : blocks) {
-               for (const auto& commitment : block.commitments) {
-                   if (commitment.keys_processed > 0) {
-                       // Use reward_address from block if available, otherwise use peer_id mapping
-                       const std::string& peer_id = commitment.peer_id;
-                       if (!commitment.reward_address.empty() && bitcoin_wallet_->isValidAddress(commitment.reward_address)) {
-                           reward_system_.setPeerRewardAddress(peer_id, commitment.reward_address);
-                       }
-                       // Note: recordKeys will be called during work state rehydration
-                   }
-               }
-           }
-           Logger::info("RewardSystem: rehydrated " + std::to_string(blocks.size()) + " blocks from chainstore");
-       }
+       // Rebuild the address book from chainstore blocks to ensure consistency
+       rehydrateRewardAddressesFromChain();
 
     // The current puzzle may have been set (or its address changed)
     // after construction; a puzzle solved here is not searched again.
@@ -462,9 +462,8 @@ void NetworkManager::attachOrphansFor(const std::string& parent_hash) {
         auto prev_snap = consensus_engine_.getChainSnapshot();
         if (consensus_engine_.addKeyspaceBlock(rec.block, &err)) {
             Logger::info("Orphan block attached height=" + std::to_string(rec.block.header.height) + " from " + rec.peer_alias);
-            if (work_state_) {
+            if (work_state_ && !chain_store_) {  // legacy mirror; the chainstore persists blocks
                 work_state_->recordKeyspaceBlock(rec.block);
-                (void)work_state_->save();
             }
             auto snap = consensus_engine_.getChainSnapshot();
             if (snap.initialized && (snap.tip_hash != prev_snap.tip_hash || snap.height != prev_snap.height)) {
@@ -488,8 +487,19 @@ size_t NetworkManager::replayPersistedBlocks(const std::vector<KeyspaceBlock>& b
                                              const std::unordered_set<std::string>* trusted) {
     // Rebuilds the in-memory chain from this node's own persisted
     // blocks. They are already stored, so nothing is written back, nobody is
-    // penalized, and a block whose parent comes later in the file is retried
+    // penalized, and a block whose parent is not linked yet is retried
     // until no pass links another one.
+    // The records are replayed in height order (stable, so same-height
+    // records keep their file order): the store is in arrival order, which
+    // after a sync or an orphan attach has children ahead of their parents.
+    // Replaying in file order then took one pass per out-of-order step (1,610
+    // passes on a 47k-record store), each retry paying the v4 signature
+    // check before the parent lookup. In height order every record whose
+    // parent is stored links in the first pass. The retry loop stays for
+    // records whose height field does not match their position, and it
+    // looks the parent up first, so a record that cannot link yet costs a
+    // hash lookup, not ECDSA. Which records link, and the resulting chain,
+    // do not depend on this order.
     // Each block is mapped (nonce mined) once, and the consensus hash
     // of every stored block is remembered so a block that later arrives over
     // BLOCK is not stored a second time.
@@ -522,12 +532,25 @@ size_t NetworkManager::replayPersistedBlocks(const std::vector<KeyspaceBlock>& b
         }
         pending.push_back(std::move(p));
     }
+    std::stable_sort(pending.begin(), pending.end(), [](const Pending& a, const Pending& b) {
+        return a.block.header.height < b.block.header.height;
+    });
+    size_t passes = 0;
+    size_t attempts = 0;
     bool progress = true;
     while (progress && !pending.empty()) {
         progress = false;
+        ++passes;
         std::vector<Pending> next;
         for (auto& p : pending) {
             std::string err;
+            // Same outcome as addBlock's "Missing parent block", without its
+            // signature checks (those run before addBlock looks at the parent).
+            if (!p.block.header.previous_hash.empty() && !consensus_engine_.hasBlock(p.block.header.previous_hash)) {
+                next.push_back(std::move(p));
+                continue;
+            }
+            ++attempts;
             if (consensus_engine_.addBlock(p.block, &err, p.trusted) || err == "Block already known") {
                 ++linked;
                 if (p.trusted) ++linked_trusted;
@@ -543,6 +566,8 @@ size_t NetworkManager::replayPersistedBlocks(const std::vector<KeyspaceBlock>& b
     }
     last_replay_unlinked_ = blocks.size() - linked;
     last_replay_trusted_ = linked_trusted;
+    last_replay_passes_ = passes;
+    last_replay_attempts_ = attempts;
     const size_t unlinked = blocks.size() - linked;
     if (!blocks.empty()) {
         const auto snap = consensus_engine_.getChainSnapshot();
@@ -595,7 +620,7 @@ bool NetworkManager::ingestKeyspaceBlock(const std::string& peer_alias,
     const std::string new_hash = ConsensusEngine::computeBlockHeaderHash(kblock.header);
     auto prev_snap = consensus_engine_.getChainSnapshot();
     if (consensus_engine_.addKeyspaceBlock(kblock, &err)) {
-        if (work_state_) {
+        if (work_state_ && !chain_store_) {  // legacy mirror; the chainstore persists blocks
             work_state_->recordKeyspaceBlock(kblock);
         }
         if (chain_store_) {
@@ -952,7 +977,7 @@ bool NetworkManager::connectOutboundIPv4(const std::string& host, const std::str
 
     // Proactively share our reward address with the peer (so coordinator can authorize work)
     // An invalid address is not shared (peers reject it).
-    if (!config_.reward_address.empty() && bitcoin_wallet_->isValidAddress(config_.reward_address)) {
+    if (!config_.reward_address.empty() && rewardAddressError(config_.reward_address).empty()) {
         sendToPeerById(peer_id, handler.makeMessage(MessageVerb::RewardAddress, config_.reward_address));
         Logger::info("Shared our reward address with peer after connect: " + config_.reward_address);
     }
@@ -1349,15 +1374,15 @@ uint64_t NetworkManager::addPeer(SOCKET socket, const std::string& address, int 
     sendToPeerById(peer_id, handler.makeMessage(MessageVerb::GetBlocks, blockLocatorPayload()));
 
     // Proactively share our reward address with the new peer so it can authorize work
-    if (!config_.reward_address.empty() && !bitcoin_wallet_->isValidAddress(config_.reward_address)) {
+    if (config_.reward_address.empty()) {
+        Logger::warn("No reward address configured; this node may not receive work assignments");
+    } else if (const std::string err = rewardAddressError(config_.reward_address); !err.empty()) {
         // Not shared; peers would reject it.
-        Logger::error("Configured reward address is invalid (" + bitcoin_wallet_->addressError(config_.reward_address) +
+        Logger::error("Configured reward address is invalid (" + err +
                       "); not sharing it, this node may not receive work assignments");
-    } else if (!config_.reward_address.empty()) {
+    } else {
         sendToPeerById(peer_id, handler.makeMessage(MessageVerb::RewardAddress, config_.reward_address));
         Logger::info("Shared our reward address with peer: " + config_.reward_address);
-    } else {
-        Logger::warn("No reward address configured; this node may not receive work assignments");
     }
 
     // Share our known peer endpoints with the newly connected peer
@@ -1989,6 +2014,9 @@ void NetworkManager::recvRewardAddr(const PeerLine& m) {
         const std::string err = bitcoin_wallet_->addressError(address);
         if (!err.empty()) {
             Logger::warn("Rejected reward address '" + address + "' from " + peer_alias + ": " + err);
+        } else if (puzzleAddressIgnoredNow(address)) {
+            Logger::warn("Rejected reward address '" + address + "' from " + peer_alias +
+                         ": a puzzle's own address is not a reward address");
         } else {
             reward_system_.setPeerRewardAddress(peer_alias, address); 
             Logger::info("Peer " + peer_alias + " set reward address: " + address); 
@@ -2013,7 +2041,10 @@ void NetworkManager::recvPeerAddr(const PeerLine& m) {
         const std::string& advertised_peer = parts[2];
         if (!reward_addr.empty()) {
             const std::string err = bitcoin_wallet_->addressError(reward_addr);
-            if (err.empty()) reward_system_.setPeerRewardAddress(advertised_peer, reward_addr);
+            if (err.empty() && puzzleAddressIgnoredNow(reward_addr))
+                Logger::warn("Rejected reward address '" + reward_addr + "' for " + advertised_peer + " in PEERADDR from " +
+                             peer_alias + ": a puzzle's own address is not a reward address");
+            else if (err.empty()) reward_system_.setPeerRewardAddress(advertised_peer, reward_addr);
             else Logger::warn("Rejected reward address '" + reward_addr + "' for " + advertised_peer +
                               " in PEERADDR from " + peer_alias + ": " + err);
         }
@@ -2359,7 +2390,8 @@ std::vector<std::string> NetworkManager::collectPeerAddrPayloads() const {
             self_endpoint = socket_util::ipv4ToString(addr) + ":" + std::to_string(config_.network.port);
         }
     }
-    if (!self_endpoint.empty() && seen.insert(self_endpoint).second && !config_.reward_address.empty()) {
+    if (!self_endpoint.empty() && seen.insert(self_endpoint).second && !config_.reward_address.empty() &&
+        rewardAddressError(config_.reward_address).empty()) {
         payloads.push_back(self_endpoint + "|" + config_.reward_address + "|" + getLocalAlias());
     }
     return payloads;
@@ -4603,6 +4635,7 @@ KeyspaceBlock NetworkManager::buildKeyspaceBlock(const std::string& start_key,
     commitment.keys_processed = keys;
     commitment.peer_id = peer_id.empty() ? getLocalAlias() : peer_id;
     commitment.reward_address = reward_system_.getPeerRewardAddress(commitment.peer_id);
+    if (puzzleAddressIgnoredAt(block.header.height, commitment.reward_address)) commitment.reward_address.clear();
     block.commitments.push_back(commitment);
 
     // Compute commit root using consensus merkle helper
@@ -4636,7 +4669,7 @@ void NetworkManager::mintAndStoreKeyspaceBlock(const std::string& start_key,
             chain_store_->appendBlock(block, ConsensusEngine::computeBlockHeaderHash(block.header), block.header.prev_hash);
             chain_store_->persistTip(ConsensusEngine::computeBlockHeaderHash(block.header), block.header.height);
         }
-        if (work_state_) {
+        if (work_state_ && !chain_store_) {  // legacy mirror; the chainstore persists blocks
             work_state_->recordKeyspaceBlock(block);
         }
     }
@@ -4799,7 +4832,7 @@ bool NetworkManager::mintKeyspaceBlock(const std::vector<KeyspaceCommitment>& co
         chain_store_->appendBlock(kblock, ConsensusEngine::computeBlockHeaderHash(kblock.header), kblock.header.prev_hash);
         chain_store_->persistTip(ConsensusEngine::computeBlockHeaderHash(kblock.header), kblock.header.height);
     }
-    if (work_state_) {
+    if (work_state_ && !chain_store_) {  // legacy mirror; the chainstore persists blocks
         work_state_->recordKeyspaceBlock(kblock);
     }
     nlohmann::json j = kblock;
@@ -6589,9 +6622,14 @@ void NetworkManager::initializePuzzle(int puzzle_number) {
     Logger::info("P2P: Requested initial work assignment");
 }
 
+std::string NetworkManager::rewardAddressError(const std::string& address) const {
+    return RewardAddress::validate(address, bitcoin_wallet_->network(), *puzzle_manager_);
+}
+
 void NetworkManager::setRewardAddress(const std::string& address) {
-    if (!bitcoin_wallet_->isValidAddress(address)) {
-        Logger::error("Invalid reward address '" + address + "': " + bitcoin_wallet_->addressError(address));
+    const std::string err = rewardAddressError(address);
+    if (!err.empty()) {
+        Logger::error("Invalid reward address '" + address + "': " + err);
         return;
     }
     // Persist to local config so future work requests pass validation
@@ -6864,8 +6902,12 @@ std::vector<PayoutOutput> NetworkManager::computeProportionalPayouts(
     uint64_t finder_amount = static_cast<uint64_t>(total_balance * finder_pct);
     uint64_t pool_amount = total_balance - finder_amount;
     
+    // From the puzzle-address rule height on, a puzzle target is no address
+    // (for the finder and for every contributor below).
+    const uint64_t payout_height = nextBlockHeight();
     // Add finder reward if valid address
-    if (!finder_address.empty() && bitcoin_wallet_->isValidAddress(finder_address)) {
+    if (!finder_address.empty() && bitcoin_wallet_->isValidAddress(finder_address) &&
+        !puzzleAddressIgnoredAt(payout_height, finder_address)) {
         outputs.push_back({finder_address, finder_amount, finder_pct, "Finder Reward"});
         Logger::info("REWARD: Finder gets " + std::to_string(finder_amount) + " sats (" + 
                    std::to_string(finder_pct * 100) + "%)");
@@ -6921,7 +6963,8 @@ std::vector<PayoutOutput> NetworkManager::computeProportionalPayouts(
     for (const auto& contrib : contributions) {
         if (is_finder(contrib)) continue;  // already has the finder reward
         
-        if (contrib.reward_address.empty() || !bitcoin_wallet_->isValidAddress(contrib.reward_address)) {
+        if (contrib.reward_address.empty() || !bitcoin_wallet_->isValidAddress(contrib.reward_address) ||
+            puzzleAddressIgnoredAt(payout_height, contrib.reward_address)) {
             Logger::debug("REWARD: Peer " + contrib.peer_id + " has no valid reward address");
             continue;
         }
@@ -6952,7 +6995,14 @@ NetworkManager::ChainSplitView NetworkManager::chainSplitFor(const std::string& 
     std::vector<chain_split::Commitment> in;
     for (const auto& c : consensus_engine_.bestChainCommitments()) in.push_back({c.start_key, c.end_key, c.keys, c.miner_id});
     v.raw = chain_split::compute(range_start, range_end, in, chainSplitClaimCap());
-    const auto book = reward_system_.rewardAddressBook();
+    auto book = reward_system_.rewardAddressBook();
+    // From the puzzle-address rule height on, a puzzle target in the book is
+    // no address (for the prefix lookup below too).
+    const uint64_t split_height = nextBlockHeight();
+    for (auto it = book.begin(); it != book.end();) {
+        if (puzzleAddressIgnoredAt(split_height, it->second)) it = book.erase(it);
+        else ++it;
+    }
     auto resolve = [&](const std::string& miner) -> std::string {
         auto it = book.find(miner);
         if (it != book.end() && !it->second.empty()) return it->second;
@@ -7205,6 +7255,34 @@ void NetworkManager::requestStateSync(const std::string& peer_alias) {
 // completions and mints its block once kMinAttestations distinct other nodes
 // have vouched (the block carries them; v4 nodes reject a block without).
 // Older nodes ignore the verb. Sent only while v4 applies to the next block.
+
+void NetworkManager::rehydrateRewardAddressesFromChain() {
+    if (!chain_store_) return;
+    auto blocks = chain_store_->allBlocks();
+    size_t ignored = 0;
+    for (const auto& block : blocks) {
+        for (const auto& commitment : block.commitments) {
+            if (commitment.keys_processed == 0) continue;
+            // Use reward_address from block if available, otherwise use peer_id mapping
+            if (commitment.reward_address.empty() || !bitcoin_wallet_->isValidAddress(commitment.reward_address)) continue;
+            // From the puzzle-address rule height on, a puzzle target in a
+            // commitment (an older node may still write one) is no address.
+            if (puzzleAddressIgnoredAt(block.header.height, commitment.reward_address)) {
+                ++ignored;
+                continue;
+            }
+            reward_system_.setPeerRewardAddress(commitment.peer_id, commitment.reward_address);
+            // Note: recordKeys will be called during work state rehydration
+        }
+    }
+    Logger::info("RewardSystem: rehydrated " + std::to_string(blocks.size()) + " blocks from chainstore" +
+                 (ignored ? " (" + std::to_string(ignored) + " puzzle-address commitments read as no address)" : ""));
+}
+
+uint64_t NetworkManager::nextBlockHeight() const {
+    const auto snap = consensus_engine_.getChainSnapshot();
+    return snap.initialized ? snap.height + 1 : 0;
+}
 
 bool NetworkManager::v4ActiveForNextBlock() const {
     const auto snap = consensus_engine_.getChainSnapshot();

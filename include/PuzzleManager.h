@@ -34,6 +34,14 @@ public:
     void loadState(const std::string& state_file);
     void saveState(const std::string& state_file) const;
     std::vector<uint32_t> getDefinedPuzzles() const;
+    // Built-in mainnet targets for puzzles 71-160 (the original table).
+    static const std::map<uint32_t, std::string>& builtInTargetAddresses();
+    // True if `address` equals any currently loaded definition's target
+    // (including a regtest override). Comparison is trimmed; bech32 is
+    // case-insensitive; Base58 is case-sensitive.
+    bool isTargetAddress(const std::string& address) const;
+    // Same comparison against the built-in table (no instance needed).
+    static bool isBuiltInTargetAddress(const std::string& address);
     // Replaces puzzle `number` with the configured regtest test puzzle when
     // bitcoin_network is "regtest" (ignored with a warning otherwise).
     // Returns true if a test puzzle was applied.

@@ -39,6 +39,7 @@ typedef int SOCKET;
 #include "ChunkClaimBook.h"
 #include "PeerDiscovery.h"
 #include "ConsensusEngine.h"
+#include "ConsensusRules.h"
 #include "KeyspaceBlock.h"
 #include "KeyspaceChainStore.h"
 #include "RewardSystem.h"
@@ -189,6 +190,8 @@ public:
         uint64_t total_keys = 0;
     };
     ChainSplitView chainSplitFor(const std::string& range_start, const std::string& range_end) const;
+    // Puzzle-address payout rule (ConsensusRules.h): its activation height.
+    uint64_t puzzleAddressRuleHeight() const { return puzzle_address_rule_height_; }
     // Peers check a finder's PAYOUT against the chain split (local flag only).
     struct PayoutCheck {
         uint32_t puzzle = 0;
@@ -263,6 +266,9 @@ public:
     // Loads the current puzzle's target (local puzzle definitions) into the engine.
     void loadPuzzleTargetIntoEngine();
     void setRewardAddress(const std::string& address);
+    // "" if `address` may be used as this node's reward address (checksum,
+    // network, and not a loaded puzzle target); otherwise the reason.
+    std::string rewardAddressError(const std::string& address) const;
     PuzzleInfo getCurrentPuzzle() const;
     std::vector<RewardSystem::PeerContribution> getPeerContributions() const;
     uint64_t getTotalContributedKeys() const;
@@ -624,6 +630,8 @@ private:
     std::unordered_set<std::string> persisted_block_hashes_;  // consensus hashes in chain_store_
     size_t last_replay_unlinked_ = 0;
     size_t last_replay_trusted_ = 0;  // blocks the last replay took from the verified prefix
+    size_t last_replay_passes_ = 0;    // retry passes the last replay made over the stored records
+    size_t last_replay_attempts_ = 0;  // addBlock calls the last replay made (each can verify signatures)
     std::mutex checkpoint_mutex_;
     std::chrono::steady_clock::time_point checkpoint_at_{};
     std::mutex block_orphan_mutex_;
@@ -814,6 +822,20 @@ private:
     static constexpr std::chrono::minutes kOwnCommitmentTtl{30};
     static constexpr uint64_t kV4AttestLead = 100;  // blocks before activation we start attesting
     bool v4ActiveForNextBlock() const;
+    // Puzzle-address payout rule (consensus_v4::puzzleAddressIgnoredAt).
+    uint64_t puzzle_address_rule_height_ = consensus_v4::kDefaultPuzzleAddressRuleHeight;
+    // The height the next block / a payout computed now is at (tip + 1; 0 if
+    // the chain is not initialized).
+    uint64_t nextBlockHeight() const;
+    // True if `address` counts as no reward address at `height`.
+    bool puzzleAddressIgnoredAt(uint64_t height, const std::string& address) const {
+        return consensus_v4::puzzleAddressIgnoredAt(puzzle_address_rule_height_, height, address);
+    }
+    bool puzzleAddressIgnoredNow(const std::string& address) const {
+        return puzzleAddressIgnoredAt(nextBlockHeight(), address);
+    }
+    // Address book from the stored chain's commitments (start()).
+    void rehydrateRewardAddressesFromChain();
     static std::string ownCommitmentKey(const std::string& start, const std::string& end, uint64_t keys);
     bool rememberAttestation(const std::string& sig);
     void attestCompletion(const std::string& start, const std::string& end, uint64_t keys, const std::string& miner);

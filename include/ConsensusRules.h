@@ -38,6 +38,30 @@ inline uint64_t activationHeight(uint64_t configured) {
 }
 inline bool activeAt(uint64_t activation, uint64_t height) { return activation > 0 && height >= activation; }
 
+// Puzzle-address payout rule, active from its own block height on
+// (network-wide; network.puzzle_address_rule_height overrides it for test
+// networks only, and must be the same on every node).
+//
+// From this height, a reward address equal to any built-in puzzle target
+// address (puzzles 71-160) counts as "no address" wherever it decides a
+// payout: peer REWARDADDR / PEERADDR announcements, the address written into
+// a new block's commitment, rehydrating the address book from blocks at or
+// above the height, the best-chain payout split and the payout itself. Such a
+// node's pool share goes to the finder like any other node without an
+// address. Blocks below the height are read as before. The block hash, the
+// Merkle root and the wire format are unchanged (commitment.reward_address is
+// not hashed), so an older node's block that still carries a puzzle address
+// is accepted and simply reads as "no address" here.
+//
+// Payouts are computed once, from the best chain at the time the puzzle is
+// solved, so the payout side applies the rule by that height (tip + 1).
+constexpr uint64_t kDefaultPuzzleAddressRuleHeight = 43700;
+inline uint64_t puzzleAddressRuleHeight(uint64_t configured) {
+    return configured == 0 ? kDefaultPuzzleAddressRuleHeight : configured;
+}
+// True if `address` must be treated as no reward address at `height`.
+bool puzzleAddressIgnoredAt(uint64_t activation, uint64_t height, const std::string& address);
+
 // Uppercase hex of dSHA256("BCD-ATT-v4|" + start + "|" + end + "|" + keys + "|" + miner),
 // start/end canonical (uppercase, no 0x, no leading zeros).
 std::string attestationDigest(const std::string& start, const std::string& end, uint64_t keys,

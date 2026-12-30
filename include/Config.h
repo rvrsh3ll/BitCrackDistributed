@@ -29,6 +29,9 @@ struct NetworkConfig {
     // Consensus v4 activation height (ConsensusRules.h); 0 = the built-in
     // network-wide height. Test networks only: it must match on every node.
     uint64_t consensus_v4_height = 0;
+    // Puzzle-address payout rule activation height (0 = the default,
+    // consensus_v4::kDefaultPuzzleAddressRuleHeight); test networks only.
+    uint64_t puzzle_address_rule_height = 0;
     // Randomized chunk assignment
     bool enable_random_chunks = true;   // When true, coordinator/independent node samples random chunks first
     uint32_t random_chunk_retries = 4;   // How many random attempts before falling back to sequential

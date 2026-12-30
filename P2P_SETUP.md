@@ -27,6 +27,8 @@ To test P2P networking on a single machine, you'll need to run multiple instance
 
 ### 1. Create Multiple Configuration Files
 
+Each node's `reward_address` must be a Bitcoin address from a wallet you control, never the puzzle's target address (for example puzzle 71's `1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU`). This client refuses a puzzle target address as a reward address; older clients (v1.1.2 and earlier) accept one, but since block height 43700 nodes on this release treat it as no reward address, so a node that uses one earns no share of the contributor payout.
+
 Create a per-node `config.json` for Node 1 by copying `config.json` and adjusting the values shown below:
 ```json
 {

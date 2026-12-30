@@ -1,5 +1,6 @@
 #include "PuzzleManager.h"
 #include "Logger.h"
+#include "RewardAddress.h"
 #include "SecretFile.h"
 #include <sstream>
 #include <iomanip>
@@ -10,20 +11,9 @@ PuzzleManager::PuzzleManager(uint32_t start_puzzle) : current_puzzle_number_(sta
     loadPuzzleDefinitions();
 }
 
-void PuzzleManager::loadPuzzleDefinitions() {
-    std::lock_guard<std::mutex> lock(mutex_);
 
-    // Bitcoin puzzle addresses from the original 2015 puzzle transaction
-    // (puzzles 71-160; puzzle n holds a key in [2^(n-1), 2^n - 1]).
-    // Verified 2026-10 against the on-chain transaction data via two
-    // independent trackers (all 90 addresses agree), and every published
-    // solved key below derives exactly to its listed address - the test
-    // suite re-runs that derivation with the native kernel on every build
-    // (tests/test_puzzle_table.cpp). The previous table was scrambled: it
-    // listed puzzle #125's address for #71, puzzle #13's address for #105,
-    // and repeated several addresses across numbers, which sent searches at
-    // the wrong targets.
-    std::map<uint32_t, std::string> known_addresses = {
+const std::map<uint32_t, std::string>& PuzzleManager::builtInTargetAddresses() {
+    static const std::map<uint32_t, std::string> kAddresses = {
         {71, "1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU"},
         {72, "1JTK7s9YVYywfm5XUH7RNhHJH1LshCaRFR"},
         {73, "12VVRNPi4SJqUTsp6FmqDqY5sGosDtysn4"},
@@ -115,6 +105,43 @@ void PuzzleManager::loadPuzzleDefinitions() {
         {159, "14u4nA5sugaswb6SZgn5av2vuChdMnD9E5"},
         {160, "1NBC8uXJy1GiJ6drkiZa1WuKn51ps7EPTv"}
     };
+    return kAddresses;
+}
+
+bool PuzzleManager::isBuiltInTargetAddress(const std::string& address) {
+    const std::string n = RewardAddress::normalize(address);
+    if (n.empty()) return false;
+    for (const auto& entry : builtInTargetAddresses()) {
+        if (RewardAddress::normalize(entry.second) == n) return true;
+    }
+    return false;
+}
+
+bool PuzzleManager::isTargetAddress(const std::string& address) const {
+    const std::string n = RewardAddress::normalize(address);
+    if (n.empty()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& entry : puzzles_) {
+        if (RewardAddress::normalize(entry.second.target_address) == n) return true;
+    }
+    return false;
+}
+
+void PuzzleManager::loadPuzzleDefinitions() {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    // Bitcoin puzzle addresses from the original 2015 puzzle transaction
+    // (puzzles 71-160; puzzle n holds a key in [2^(n-1), 2^n - 1]).
+    // Verified 2026-10 against the on-chain transaction data via two
+    // independent trackers (all 90 addresses agree), and every published
+    // solved key below derives exactly to its listed address - the test
+    // suite re-runs that derivation with the native kernel on every build
+    // (tests/test_puzzle_table.cpp). The previous table was scrambled: it
+    // listed puzzle #125's address for #71, puzzle #13's address for #105,
+    // and repeated several addresses across numbers, which sent searches at
+    // the wrong targets.
+    const auto& known_addresses = builtInTargetAddresses();
+
 
     // Puzzles whose private keys are public (solved on-chain, status as of
     // 2026-10). Marked solved so no node searches them again; the published

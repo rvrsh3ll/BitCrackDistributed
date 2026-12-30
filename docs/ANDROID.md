@@ -45,7 +45,7 @@ phone > tap *Build number* seven times, then Settings > System > Developer
 options > *USB debugging*):
 
 ```sh
-adb push bitcrack-distributed-v1.1.2-android-arm64-cli.tar.gz /sdcard/Download/
+adb push bitcrack-distributed-v1.1.3-android-arm64-cli.tar.gz /sdcard/Download/
 ```
 
 Then in Termux, allow storage access once and copy the file into Termux's
@@ -54,15 +54,15 @@ home. Android does not let programs run from `/sdcard`, so it has to be in
 
 ```sh
 termux-setup-storage          # tap Allow
-cp ~/storage/downloads/bitcrack-distributed-v1.1.2-android-arm64-cli.tar.gz ~
+cp ~/storage/downloads/bitcrack-distributed-v1.1.3-android-arm64-cli.tar.gz ~
 ```
 
 ## 3. Unpack and check it
 
 ```sh
 cd ~
-tar -xzf bitcrack-distributed-v1.1.2-android-arm64-cli.tar.gz
-cd bitcrack-distributed-v1.1.2-android-arm64-cli
+tar -xzf bitcrack-distributed-v1.1.3-android-arm64-cli.tar.gz
+cd bitcrack-distributed-v1.1.3-android-arm64-cli
 chmod +x bitcrack-distributed
 ./bitcrack-distributed --version
 ./bitcrack-distributed --bench 10      # 10 s CPU benchmark, optional
@@ -78,6 +78,11 @@ termux-wake-lock                      # keeps the CPU awake with the screen off
 - `--cpu` searches on the CPU only (there is no GPU path on Android).
 - `--reward` is the address paid if your node finds a key. Use an address
   from a wallet you control; never put a private key on the command line.
+- **Never use the puzzle's target address as `--reward`** (for example puzzle
+  71's `1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU`). This client refuses it. Older
+  clients (v1.1.2 and earlier) accept it, but since block height 43700 nodes on
+  this release treat a puzzle target address as no reward address, so a node that
+  uses one earns no share of the contributor payout.
 - `--dashboard` serves the dashboard. Open **http://127.0.0.1:3339** in the
   phone's browser (Chrome) while the node runs. It listens only on the phone
   itself; leave `api_allow_remote` off.

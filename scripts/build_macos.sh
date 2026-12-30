@@ -144,6 +144,12 @@ Needs macOS $MACOS_MIN or newer. Nothing else to install (OpenSSL is built in).
 4. Start the node with the dashboard:
      ./bitcrack-distributed --cpu --dashboard --reward <your bitcoin address>
 
+Reward address: use a Bitcoin address from a wallet you control. NEVER use the
+puzzle's target address (for example puzzle 71's
+1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU). This client refuses it; older clients
+(v1.1.2 and earlier) accept it, but on nodes of this release such a node earns no share of the
+contributor payout.
+
 Dashboard: open http://127.0.0.1:3339/ in a browser (this Mac only).
 Stop: press Ctrl+C. Config and data live in
   ~/Library/Application Support/BitCrackDistributed/

@@ -843,7 +843,11 @@ public:
             // cfg.reward_address is already the resolved (CLI > config) value.
             BitcoinNetwork prompt_net = BitcoinNetwork::Mainnet;
             (void)parseBitcoinNetwork(cfg.bitcoin_network, prompt_net);
-            if (!RewardAddress::validate(cfg.reward_address, prompt_net).empty()) {
+            auto rewardErr = [&](const std::string& a) {
+                return network_manager_ ? network_manager_->rewardAddressError(a)
+                                        : RewardAddress::validate(a, prompt_net);
+            };
+            if (!rewardErr(cfg.reward_address).empty()) {
                 std::cout << "\n=== Reward Address Required ===\n";
                 std::cout << "Please enter your Bitcoin reward address: " << std::flush;
                 std::string address;
@@ -859,9 +863,9 @@ public:
                     return 1;
                 }
 
-                // Strict validation with the reason.
+                // Strict validation with the reason (including puzzle targets).
                 {
-                    const std::string err = RewardAddress::validate(address, prompt_net);
+                    const std::string err = rewardErr(address);
                     if (!err.empty()) {
                         Logger::error("Invalid Bitcoin " + std::string(bitcoinNetworkName(prompt_net)) +
                                       " address '" + address + "': " + err + ". Exiting.");

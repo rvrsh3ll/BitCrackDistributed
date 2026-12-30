@@ -29,8 +29,8 @@ want to take part, not to win.
 
 ```sh
 cd ~/Downloads
-tar -xzf bitcrack-distributed-v1.1.2-macos-arm64-cpu.tar.gz
-cd bitcrack-distributed-v1.1.2-macos-arm64-cpu
+tar -xzf bitcrack-distributed-v1.1.3-macos-arm64-cpu.tar.gz
+cd bitcrack-distributed-v1.1.3-macos-arm64-cpu
 ```
 
 ## 2. Allow it to run (unsigned binary)
@@ -68,6 +68,11 @@ caffeinate -i ./bitcrack-distributed --cpu --dashboard --reward <your bitcoin ad
   stops searching when the Mac sleeps). Leave it out if you do not mind.
 - `--reward` is the address paid if your node finds a key. Use an address from a
   wallet you control; never put a private key on the command line.
+- **Never use the puzzle's target address as `--reward`** (for example puzzle
+  71's `1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU`). This client refuses it. Older
+  clients (v1.1.2 and earlier) accept it, but since block height 43700 nodes on
+  this release treat a puzzle target address as no reward address, so a node that
+  uses one earns no share of the contributor payout.
 - `--dashboard` serves the dashboard. Open **http://127.0.0.1:3339/** in a
   browser while the node runs. It listens only on this Mac.
 - macOS may ask "Do you want the application to accept incoming network

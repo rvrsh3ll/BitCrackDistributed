@@ -147,10 +147,10 @@ bool ConfigManager::load() {
         {
             const std::string addr = RewardAddress::trim(config_.reward_address);
             if (!addr.empty()) {
-                const std::string err = validateAddressForNetwork(addr, net);
+                const std::string err = RewardAddress::validate(addr, net);
                 if (!err.empty()) {
                     Logger::error("Config file " + config_file_path_ + ": reward_address '" + addr +
-                                  "' is not a valid " + bitcoinNetworkName(net) + " address: " + err);
+                                  "' is not a valid " + bitcoinNetworkName(net) + " reward address: " + err);
                 }
             }
         }
@@ -276,6 +276,8 @@ void ConfigManager::toJson(const Config& config, std::string& json) const {
     j["network"]["chunk_target_s"] = config.network.chunk_target_s;
     j["network"]["chunk_max_keys"] = config.network.chunk_max_keys;
     if (config.network.consensus_v4_height != 0) j["network"]["consensus_v4_height"] = config.network.consensus_v4_height;
+    if (config.network.puzzle_address_rule_height != 0)
+        j["network"]["puzzle_address_rule_height"] = config.network.puzzle_address_rule_height;
     j["network"]["claim_retry_max_interval_ms"] = config.network.claim_retry_max_interval_ms;
     if (!config.network.rescan_ranges_file.empty()) {
         j["network"]["rescan_ranges_file"] = config.network.rescan_ranges_file;
@@ -407,6 +409,8 @@ bool ConfigManager::fromJson(const std::string& json, Config& config) const {
             config.network.chunk_target_s = net.value("chunk_target_s", config.network.chunk_target_s);
             config.network.chunk_max_keys = net.value("chunk_max_keys", config.network.chunk_max_keys);
             config.network.consensus_v4_height = net.value("consensus_v4_height", config.network.consensus_v4_height);
+            config.network.puzzle_address_rule_height =
+                net.value("puzzle_address_rule_height", config.network.puzzle_address_rule_height);
             if (net.contains("rescan_ignore_completions_from") && net["rescan_ignore_completions_from"].is_array()) {
                 config.network.rescan_ignore_completions_from.clear();
                 for (const auto& a : net["rescan_ignore_completions_from"]) {

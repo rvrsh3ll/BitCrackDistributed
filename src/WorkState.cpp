@@ -5,6 +5,7 @@
 #include "KeyspaceBlock.h"
 #include "HexMath.h"
 #include <filesystem>
+#include <cstddef>
 #include <fstream>
 #include <cstdlib>
 
@@ -100,6 +101,9 @@ bool WorkState::load() {
         if (completed_details_.empty() && !recent_entries_.empty()) {
             completed_details_ = recent_entries_;
         }
+        if (recent_entries_.size() > kRecentKeep)
+            recent_entries_.erase(recent_entries_.begin(),
+                                  recent_entries_.end() - static_cast<std::ptrdiff_t>(kRecentKeep));
         // Completions by (peer, range). Old files keyed them by id only; an
         // id with a detail entry is covered by it, the rest stay legacy ids
         // (counted, written back, but they match no new completion).
@@ -135,52 +139,84 @@ bool WorkState::save() const {
     return saveLocked();
 }
 
+namespace {
+// One JSON string value; nlohmann escapes it, without building a document.
+std::string jstr(const std::string& v) { return nlohmann::json(v).dump(); }
+
+void writeEntry(std::ostream& out, const WorkState::ChunkEntry& e) {
+    out << "{\"id\":" << jstr(e.id) << ",\"start\":" << jstr(e.start) << ",\"end\":" << jstr(e.end)
+        << ",\"peer\":" << jstr(e.peer) << ",\"keys\":" << e.keys;
+    if (!e.rewarded) out << ",\"unrewarded\":true";
+    out << "}";
+}
+}  // namespace
+
 bool WorkState::saveLocked() const {
+    // Streamed, entry by entry. This used to build one nlohmann document of
+    // the whole state (every completion plus every block of the chain) and
+    // then a dump(2) string of it, on every completion and every block: a few
+    // hundred MB of short-lived allocations each time on a 50k-block chain.
+    // Spread over the threads that record (each with its own malloc arena)
+    // that left seeds holding 4+ GB. Same keys and values as before, so older
+    // builds still read the file; written to a temp file and renamed, so a
+    // crash or a concurrent reader never sees a half-written file.
     try {
         auto path = computeFilePath();
         if (path.empty()) return false;
         std::error_code ec;
         std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
-        json j;
-        j["puzzle_number"] = puzzle_number_;
-        j["target_address"] = target_address_;
-        j["range_start"] = range_start_;
-        j["range_end"] = range_end_;
-        j["chunk_size"] = chunk_size_;
-        j["format_version"] = 2;
-        // Ids only, for older builds; this build reads completed_details.
-        j["completed"] = json::array();
+        const std::string tmp = path + ".tmp";
         {
-            std::unordered_set<std::string> ids(legacy_completed_ids_.begin(), legacy_completed_ids_.end());
-            for (const auto& e : completed_details_) ids.insert(e.id);
-            for (const auto& id : ids) j["completed"].push_back(id);
+            std::ofstream f(tmp, std::ios::trunc);
+            if (!f.is_open()) return false;
+            f << "{\n\"puzzle_number\":" << puzzle_number_ << ",\n\"target_address\":" << jstr(target_address_)
+              << ",\n\"range_start\":" << jstr(range_start_) << ",\n\"range_end\":" << jstr(range_end_)
+              << ",\n\"chunk_size\":" << chunk_size_ << ",\n\"format_version\":2";
+            // Ids only, for older builds; this build reads completed_details.
+            {
+                std::unordered_set<std::string> ids(legacy_completed_ids_.begin(), legacy_completed_ids_.end());
+                for (const auto& e : completed_details_) ids.insert(e.id);
+                f << ",\n\"completed\":[";
+                bool first = true;
+                for (const auto& id : ids) {
+                    f << (first ? "" : ",") << jstr(id);
+                    first = false;
+                }
+                f << "]";
+            }
+            f << ",\n\"completed_details\":[";
+            for (size_t i = 0; i < completed_details_.size(); ++i) {
+                f << (i ? ",\n" : "\n");
+                writeEntry(f, completed_details_[i]);
+            }
+            f << "]";
+            // A few recent entries, for debugging.
+            f << ",\n\"recent\":[";
+            for (size_t i = 0; i < recent_entries_.size(); ++i) {
+                f << (i ? ",\n" : "\n");
+                writeEntry(f, recent_entries_[i]);
+            }
+            f << "]";
+            // Legacy block mirror: empty once the chainstore holds the chain
+            // (see dropBlocks); kept for a node without one.
+            f << ",\n\"blocks\":[";
+            for (size_t i = 0; i < blocks_.size(); ++i) {
+                f << (i ? ",\n" : "\n") << nlohmann::json(blocks_[i]).dump();
+            }
+            f << "]\n}\n";
+            f.flush();
+            if (!f) {
+                Logger::warn("Failed to write workstate: " + tmp);
+                std::filesystem::remove(tmp, ec);
+                return false;
+            }
         }
-        // Persist detailed completion list
-        json details = json::array();
-        for (const auto& e : completed_details_) {
-            json d = {{"id", e.id}, {"start", e.start}, {"end", e.end}, {"peer", e.peer}, {"keys", e.keys}};
-            if (!e.rewarded) d["unrewarded"] = true;
-            details.push_back(std::move(d));
+        std::filesystem::rename(tmp, path, ec);
+        if (ec) {
+            Logger::warn("Failed to replace workstate " + path + ": " + ec.message());
+            std::filesystem::remove(tmp, ec);
+            return false;
         }
-        j["completed_details"] = details;
-        // Optional: include some recent entries for debugging
-        json recent = json::array();
-        size_t keep = recent_entries_.size() > 32 ? 32 : recent_entries_.size();
-        for (size_t i = recent_entries_.size() > keep ? recent_entries_.size() - keep : 0; i < recent_entries_.size(); ++i) {
-            const auto& e = recent_entries_[i];
-            json r = {{"id", e.id}, {"start", e.start}, {"end", e.end}, {"peer", e.peer}, {"keys", e.keys}};
-            if (!e.rewarded) r["unrewarded"] = true;
-            recent.push_back(std::move(r));
-        }
-        j["recent"] = recent;
-        // include persisted blocks ledger (KeyspaceBlocks)
-        json b = json::array();
-        for (const auto& kb : blocks_) {
-            b.push_back(kb);
-        }
-        j["blocks"] = b;
-        std::ofstream f(path);
-        f << j.dump(2);
         return true;
     } catch (const std::exception& e) {
         Logger::warn(std::string("Failed to save workstate: ") + e.what());
@@ -207,6 +243,11 @@ bool WorkState::recordChunkDoneIfNew(const std::string& chunk_id,
     ChunkEntry ce{chunk_id, start_hex, end_hex, peer_id, keys_in_chunk, rewarded};
     completed_details_.push_back(ce);
     recent_entries_.push_back(ce);
+    // Only the last kRecentKeep are ever written; this list used to keep a
+    // second copy of every completion in memory.
+    if (recent_entries_.size() > kRecentKeep)
+        recent_entries_.erase(recent_entries_.begin(),
+                              recent_entries_.end() - static_cast<std::ptrdiff_t>(kRecentKeep));
     // Save best-effort (can be throttled later if needed)
     (void)saveLocked();
     return true;
@@ -266,6 +307,12 @@ bool WorkState::lastBlock(KeyspaceBlock& out) const {
     if (blocks_.empty()) return false;
     out = blocks_.back();
     return true;
+}
+
+void WorkState::dropBlocks() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    std::vector<KeyspaceBlock>().swap(blocks_);  // release the memory, not just the size
+    (void)saveLocked();
 }
 
 void WorkState::recordKeyspaceBlock(const KeyspaceBlock& block) {

@@ -23,6 +23,7 @@
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "NetworkManager.h"
+#include "PuzzleManager.h"
 #include "RewardAddress.h"
 #include "support/NetworkManagerTestAccess.h"
 
@@ -162,6 +163,80 @@ TEST_CASE("PR31: reward address resolution reports invalid addresses", "[pr31][r
     CHECK(has(RewardAddress::validate("1YourBitcoinAddress", BitcoinNetwork::Mainnet), "placeholder"));
 }
 
+TEST_CASE("a puzzle target is not accepted as a reward address", "[reward][puzzle]") {
+    const std::string kPuzzle71 = "1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU";
+    const std::string kPuzzle160 = "1NBC8uXJy1GiJ6drkiZa1WuKn51ps7EPTv";
+    const std::string kOk = kMainP2pkh;
+    const std::string msg = RewardAddress::kPuzzleTargetError;
+
+    PuzzleManager pm;  // current puzzle defaults to 71
+    REQUIRE(pm.getDefinedPuzzles().size() == 90);
+    REQUIRE(pm.getCurrentPuzzleNumber() == 71);
+
+    // Every loaded definition (all 90, not only the active one) is rejected.
+    for (uint32_t n : pm.getDefinedPuzzles()) {
+        PuzzleInfo info;
+        REQUIRE(pm.getPuzzle(n, info));
+        INFO("puzzle " << n << " " << info.target_address);
+        const std::string err = RewardAddress::validate(info.target_address, BitcoinNetwork::Mainnet);
+        CHECK(err == msg);
+        CHECK(RewardAddress::validate(info.target_address, BitcoinNetwork::Mainnet, pm) == msg);
+        CHECK(PuzzleManager::isBuiltInTargetAddress(info.target_address));
+        CHECK(pm.isTargetAddress(info.target_address));
+    }
+    CHECK(PuzzleManager::isBuiltInTargetAddress("  " + kPuzzle71 + "\n"));
+    CHECK(pm.isTargetAddress("\t" + kPuzzle160 + " "));
+    CHECK_FALSE(PuzzleManager::isBuiltInTargetAddress(kOk));
+    CHECK_FALSE(pm.isTargetAddress(kOk));
+
+    CHECK(RewardAddress::validate(kOk, BitcoinNetwork::Mainnet).empty());
+    CHECK(RewardAddress::validate("  " + kPuzzle71 + "  ", BitcoinNetwork::Mainnet) == msg);
+    // Format errors are reported first, not the puzzle-target message.
+    CHECK(has(RewardAddress::validate("1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXV", BitcoinNetwork::Mainnet), "checksum"));
+
+    auto resolved = RewardAddress::resolve(kPuzzle71, "");
+    CHECK(resolved.source == RewardAddress::Source::Config);
+    CHECK(resolved.needs_prompt);
+    CHECK(resolved.error == msg);
+    auto cli = RewardAddress::resolve(kOk, kPuzzle160);
+    CHECK(cli.source == RewardAddress::Source::CommandLine);
+    CHECK(cli.needs_prompt);
+    CHECK(cli.error == msg);
+
+    // Changing the current puzzle does not accept another puzzle's target.
+    pm.setCurrentPuzzle(80);
+    CHECK(RewardAddress::validate(kPuzzle71, BitcoinNetwork::Mainnet, pm) == msg);
+
+    // A regtest override is rejected too (and only with the loaded definitions).
+    REQUIRE(pm.applyRegtestTestPuzzle("regtest", 71, kRegP2wpkh, "1", "FF"));
+    CHECK(RewardAddress::validate(kRegP2wpkh, BitcoinNetwork::Regtest).empty());  // not in the built-in 90
+    CHECK(RewardAddress::validate(kRegP2wpkh, BitcoinNetwork::Regtest, pm) == msg);
+    CHECK(pm.isTargetAddress(kRegP2wpkh));
+    CHECK_FALSE(PuzzleManager::isBuiltInTargetAddress(kRegP2wpkh));
+    // The replaced built-in target is still refused (and is also the wrong network on regtest).
+    CHECK_FALSE(RewardAddress::validate(kPuzzle71, BitcoinNetwork::Regtest).empty());
+    CHECK(PuzzleManager::isBuiltInTargetAddress(kPuzzle71));
+}
+
+TEST_CASE("config load reports a puzzle target used as the reward address", "[reward][config][puzzle]") {
+    QuietLogs q;
+    std::random_device rd;
+    const fs::path dir = fs::temp_directory_path() / ("bitcrack_puzzle_cfg_" + std::to_string(rd()));
+    fs::create_directories(dir);
+    const fs::path file = dir / "config.json";
+    {
+        std::ofstream f(file);
+        f << "{ \"reward_address\": \"1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU\","
+             " \"network\": { \"node_uuid\": \"31313131-0000-4000-8000-000000000071\" } }";
+    }
+    LogCapture logs;
+    ConfigManager cm(file.string());
+    CHECK(cm.load());
+    CHECK(logs.contains("reward_address '1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU'",
+                        "That is the puzzle's own address, not yours"));
+    fs::remove_all(dir);
+}
+
 TEST_CASE("PR31: config load reports a bad reward address and an unknown network", "[pr31][config]") {
     QuietLogs q;
     std::random_device rd;
@@ -217,6 +292,50 @@ TEST_CASE("PR31: peers' reward addresses (REWARDADDR / PEERADDR) are validated f
         // setRewardAddress (CLI prompt / GUI path) refuses with the reason
         nm.setRewardAddress(kMainP2pkh);
         CHECK(logs.contains("Invalid reward address '" + kMainP2pkh + "'", "runs on regtest"));
+        // A mainnet puzzle target is already the wrong network on a regtest node.
+        nm.setRewardAddress("1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU");
+        CHECK(logs.contains("Invalid reward address '1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU'", "runs on regtest"));
+    }
+    fs::remove_all(dir);
+}
+
+TEST_CASE("the local node refuses a puzzle target; peer announcements of one stay local", "[reward][puzzle][pr31]") {
+    // Peer-announced addresses are recorded in the local address book only.
+    // Rejecting a checksum-valid puzzle target there would change what a
+    // mixed-version network writes into commitment.reward_address (used for
+    // payout reconstruction) without changing the block hash, so that check
+    // is not applied on the peer path. This test locks both sides of that
+    // decision.
+    QuietLogs q;
+    std::random_device rd;
+    const fs::path dir = fs::temp_directory_path() / ("bitcrack_puzzle_nm_" + std::to_string(rd()));
+    fs::create_directories(dir);
+    Config cfg;
+    cfg.data_directory = dir.string();
+    cfg.cpu_thread_count = 1;
+    cfg.gpu.enable_cuda = false;
+    cfg.gpu.enable_opencl = false;
+    cfg.network.port = 0;
+    cfg.network.enable_upnp = false;
+    cfg.network.bootstrap_nodes.clear();
+    cfg.network.node_uuid = "31313131-0000-4000-8000-000000000071";
+    cfg.electrum_servers.clear();
+    cfg.bitcoin_backend = "none";
+    cfg.bitcoin_network = "mainnet";
+    const std::string kPuzzle71 = "1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU";
+    {
+        NetworkManager nm(cfg, nullptr);
+        CHECK(has(nm.rewardAddressError(kPuzzle71), "puzzle's own address"));
+        LogCapture logs;
+        nm.setRewardAddress(kPuzzle71);
+        CHECK(logs.contains("Invalid reward address '" + kPuzzle71 + "'", "puzzle's own address"));
+        CHECK(nm.getLocalRewardAddress().empty());
+
+        const uint64_t id = TA::addAuthPeer(nm, "peerA", -1);
+        TA::deliver(nm, id, "REWARDADDR:" + kPuzzle71);
+        CHECK(TA::peerRewardAddress(nm, "peerA") == kPuzzle71);  // still recorded locally
+        TA::deliver(nm, id, "REWARDADDR:" + kMainP2pkh);
+        CHECK(TA::peerRewardAddress(nm, "peerA") == kMainP2pkh);
     }
     fs::remove_all(dir);
 }

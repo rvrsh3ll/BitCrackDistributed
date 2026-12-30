@@ -147,6 +147,13 @@ cmake --build build --config Release
 ./build/Release/bitcrack-distributed --cpu --power 50 --daemon
 ```
 
+> [!WARNING]
+> **Reward address: use a Bitcoin address from a wallet you control. Never use the puzzle's target address**
+> (for example puzzle 71's `1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU`). This client refuses a puzzle target address
+> as your reward address. Older clients (v1.1.2 and earlier) accept one, but since block height 43700 nodes on
+> this release treat a puzzle target address as no reward address, so a node that uses one earns no share of the
+> contributor payout.
+
 #### Linux with CUDA (NVIDIA GPU)
 
 Install a CUDA toolkit 12.8 or newer (distro packages or NVIDIA's repository;
@@ -423,6 +430,39 @@ chain split ignores over-cap commitments.
   height for test networks only; it must be the same on every node, and set
   before the chain passes it (a node replays its stored chain under it).
 
+### Puzzle-address payout rule (from height 43700)
+
+A puzzle's own target address is never a reward address: a node refuses one
+as its own (config, `--reward`, console prompt). Use a Bitcoin address from a
+wallet you control, never the puzzle's target address. From block height **43700**
+(`consensus_v4::kDefaultPuzzleAddressRuleHeight`) every node on this release
+also treats a reward address equal to any built-in puzzle target (puzzles
+71-160) as **no address** wherever it decides a payout:
+
+- a peer's `REWARDADDR` / `PEERADDR` announcement of one is rejected
+  (`Rejected reward address ...: a puzzle's own address is not a reward
+  address`);
+- a new block's commitment does not carry one (an entry stored earlier, or
+  loaded from `reward_ledger.json`, is left out);
+- rebuilding the address book from the stored chain ignores one in a block
+  at or above the height (an older node may still write it there);
+- the best-chain payout split, the payout and the peers' payout check ignore
+  one (including a finder address), so that node's pool share goes to the
+  finder like any node without an address.
+
+Blocks below the height are read as before. Payouts are computed once, from
+the best chain when the puzzle is solved, so the payout side applies the rule
+by that height (tip + 1). The block hash, Merkle root and wire format are
+unchanged (`reward_address` in a commitment is not hashed), so older nodes
+keep syncing in both directions; an older node's block that carries a puzzle
+address is accepted and reads as no address. Until every node is upgraded an
+older node could still compute a payout that pays a puzzle address; peers on
+this release flag that payout locally (`PAYOUT CHECK MISMATCH`). Height 43700
+has passed, so the rule is in force; a node still on an older release should
+be upgraded. `network.puzzle_address_rule_height` (0 =
+the default) overrides the height for test networks only and must be the
+same on every node.
+
 ### Auto-Continue Ranges
 
 When a node exhausts the current range (after `initwork <address> <start_hex> <end_hex> <chunk_size>`), it automatically advances to the next contiguous window of equal size and continues processing. This keeps all nodes busy without manual intervention.
@@ -578,7 +618,8 @@ genesis commitment is skipped. A miner id's reward address comes from the
 node's address book (the `REWARDADDR` its peers announce); an older alias that
 is a reward-address prefix maps to the one known address with that prefix.
 (The `reward_address` a block's JSON may carry is not covered by the block
-hash, so it is not trusted.)
+hash, so it is not trusted.) From height 43700 a puzzle target address counts as no
+address here (see "Puzzle-address payout rule").
 
 **Peers check the payout.** When a verified-solved puzzle's `PAYOUT` arrives,
 each node recomputes the split from its chain on the announced total (so the
@@ -787,7 +828,7 @@ thousands of times the keys of a CPU chunk. These endpoints count keys.
   broadcasts the payout with the found key) or `mpc`. `finder_percent` is
   `finder_reward_pct` x 100; the rest, `contributor_pool_percent`, is split by keys.
 - `peers[]` (most keys first): `id`, `reward_address`, `reward_address_valid`
-  (checksum and network), `keys_checked`, `chunks_completed`, `share_percent`
+  (checksum, network, and not a puzzle target), `keys_checked`, `chunks_completed`, `share_percent`
   (keys / `total_keys` x 100), `pool_payout_percent` (the peer's part of the
   whole prize from the pool if it is not the finder, before fees and dust; a
   minimum, see below; 0 without a valid address: such a peer cannot be paid

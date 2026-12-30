@@ -137,4 +137,16 @@ TEST_CASE("PR36: --network overrides config bitcoin_network for this run only", 
         CHECK(r.err.find("Error:") == std::string::npos);
     }
 }
+
+TEST_CASE("a puzzle target is refused as --reward, with a message to use your own address", "[reward][cli][puzzle]") {
+    CliSandbox box("mainnet");
+    const CliRun r = box.run("--reward 1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU");
+    INFO("stdout:\n" << r.out << "\nstderr:\n" << r.err);
+    CHECK(r.exit_code == 1);
+    CHECK(countOf(r.err, "Error: --reward:") == 1);
+    const std::string all = r.out + r.err;
+    CHECK(all.find("That is the puzzle's own address, not yours") != std::string::npos);
+    CHECK(all.find("Use a Bitcoin address you control as your reward address") != std::string::npos);
+    CHECK(all.find("Fatal error") == std::string::npos);
+}
 #endif

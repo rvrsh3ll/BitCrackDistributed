@@ -6,8 +6,13 @@
 #include "ContributionSigner.h"
 #include "EllipticCurve.h"
 #include "HexMath.h"
+#include "PuzzleManager.h"
 
 namespace consensus_v4 {
+
+bool puzzleAddressIgnoredAt(uint64_t activation, uint64_t height, const std::string& address) {
+    return activeAt(activation, height) && !address.empty() && PuzzleManager::isBuiltInTargetAddress(address);
+}
 
 std::string attestationDigest(const std::string& start, const std::string& end, uint64_t keys,
                               const std::string& miner) {

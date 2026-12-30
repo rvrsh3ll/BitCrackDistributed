@@ -166,6 +166,12 @@ jobs:
           Run from a Command Prompt or PowerShell in this folder:
             run.bat --gpu-only --dashboard --reward <your_bitcoin_address>
 
+          Reward address: use a Bitcoin address from a wallet you control. NEVER use the
+          puzzle's target address (for example puzzle 71's
+          1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU). This client refuses it; older clients
+          (v1.1.2 and earlier) accept it, but on nodes of this release such a node earns no share of the
+          contributor payout.
+
           Then open http://127.0.0.1:3339/ for the live dashboard (local machine only).
           run.bat sets SSL_CERT_FILE to the bundled cacert.pem (used to verify the
           Electrum servers over TLS) and starts bitcrack-distributed.exe with your

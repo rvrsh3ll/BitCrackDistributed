@@ -63,6 +63,10 @@ public:
     // so a returned reference could dangle or be read mid-reallocation.
     std::vector<KeyspaceBlock> blocks() const;
     size_t blockCount() const;
+    // Forget the block mirror and rewrite the file without it. The node calls
+    // this once the chainstore holds the chain: the mirror duplicated every
+    // block in memory and made every save rewrite the whole chain.
+    void dropBlocks();
     // Last block, if any (one locked read instead of empty() + back()).
     bool lastBlock(KeyspaceBlock& out) const;
 
@@ -80,6 +84,9 @@ public:
     struct ChunkEntry { std::string id, start, end, peer; uint64_t keys; bool rewarded = true; };
     // Copy: the list may grow concurrently.
     std::vector<ChunkEntry> completedDetails() const;
+
+    // Recent completions kept (and written as "recent", for debugging).
+    static constexpr size_t kRecentKeep = 32;
 
 private:
     std::string computeFilePath() const;

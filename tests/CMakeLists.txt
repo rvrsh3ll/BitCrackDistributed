@@ -122,6 +122,7 @@ set(TEST_SOURCES
     test_vote_replay_approval.cpp
     # WorkState keyspace blocks read under the lock
     test_workstate_blocks_concurrency.cpp
+    test_workstate_save_stream.cpp
     # Release a lost peer's claim state (last connection only)
     test_peer_loss_claims.cpp
     # Alias from the uuid when one is configured
@@ -233,6 +234,7 @@ set(TEST_SOURCES
     test_claim_span.cpp
     test_chain_split.cpp
     test_consensus_v4.cpp
+    test_puzzle_address_rule.cpp
 )
 
 add_executable(bitcrack_tests ${TEST_SOURCES})

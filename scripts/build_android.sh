@@ -149,6 +149,12 @@ In Termux:
   termux-wake-lock
   ./bitcrack-distributed --cpu --dashboard --reward <your bitcoin address>
 
+Reward address: use a Bitcoin address from a wallet you control. NEVER use the
+puzzle's target address (for example puzzle 71's
+1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU). This client refuses it; older clients
+(v1.1.2 and earlier) accept it, but on nodes of this release such a node earns no share of the
+contributor payout.
+
 Dashboard: open http://127.0.0.1:3339 in the phone's browser.
 Stop: Ctrl+C, then termux-wake-unlock.
 

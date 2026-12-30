@@ -17,13 +17,20 @@
 2. Download the artifact **`bitcrack-distributed-windows-x64`** at the bottom
    of the run page (you must be signed in to GitHub; artifacts expire after 30
    days) and unzip it anywhere.
-3. From a terminal run `bitcrack-distributed.exe --dashboard` and open
+3. From a terminal run `bitcrack-distributed.exe --dashboard --reward <your bitcoin address>` and open
    http://127.0.0.1:3339/ in a browser. Other modes: `--daemon`, `--bench 10`,
    `--derive-address 1`.
 
 The zip bundles OpenSSL 3
 (`libcrypto-3-x64.dll`, `libssl-3-x64.dll`) and the MSVC runtime DLLs. CPU
 search only (no CUDA).
+
+> [!WARNING]
+> **Reward address: use a Bitcoin address from a wallet you control. Never use the puzzle's target address**
+> (for example puzzle 71's `1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU`). This client refuses a puzzle target address
+> as your reward address. Older clients (v1.1.2 and earlier) accept one, but since block height 43700 nodes on
+> this release treat a puzzle target address as no reward address, so a node that uses one earns no share of the
+> contributor payout.
 
 > **GPU status:** the CUDA search kernel is on `main` (verified on an RTX 5070
 > under Linux). The CI zip is CPU-only; to search on an RTX 5080, build with CUDA
@@ -151,6 +158,12 @@ mkdir C:\bcd-node; cd C:\bcd-node
 - **Reward address**: without `--reward` (or `reward_address` in the config),
   the console asks for one and saves it. It must be a valid mainnet address.
   Only this address is shared with peers; no private key is ever needed or sent.
+  Use a Bitcoin address from a wallet you control, **never the puzzle's target
+  address** (for example puzzle 71's `1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU`).
+  This client refuses a puzzle target address as your reward address; older
+  clients (v1.1.2 and earlier) accept one, but since block height 43700 nodes on
+  this release treat it as no reward address, so a node that uses one earns no
+  share of the contributor payout.
 - **Config file**: the node uses `config.json` in the current directory or next
   to the exe if one exists. Otherwise it creates
   `%APPDATA%\BitCrackDistributed\config.json` on first run. Other state

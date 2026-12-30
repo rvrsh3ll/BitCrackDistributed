@@ -138,6 +138,11 @@ pass `--gpu-only`:
 ./build-cuda/Release/bitcrack-distributed --gpu-only --daemon --reward <your BTC address>
 ```
 
+`--reward` must be a Bitcoin address from a wallet you control, never the
+puzzle's target address (for example puzzle 71's
+`1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU`). This client refuses a puzzle target
+address as your reward address.
+
 It turns CUDA on for that run without editing the config, starts 0 CPU threads
 (`[ENGINE] GPU-only mode: starting 0 CPU threads`), and exits 1 with
 `Error: --gpu-only: no CUDA GPU is available ...` when no CUDA device is ready.

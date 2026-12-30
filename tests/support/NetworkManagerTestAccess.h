@@ -91,6 +91,8 @@ struct NetworkManagerTestAccess {
     static void setStrikeThreshold(NetworkManager& nm, int n) { nm.peer_strike_disconnect_threshold_ = n; }
     static size_t lastReplayUnlinked(const NetworkManager& nm) { return nm.last_replay_unlinked_; }
     static size_t lastReplayTrusted(const NetworkManager& nm) { return nm.last_replay_trusted_; }
+    static size_t lastReplayPasses(const NetworkManager& nm) { return nm.last_replay_passes_; }
+    static size_t lastReplayAttempts(const NetworkManager& nm) { return nm.last_replay_attempts_; }
     static size_t chainStoreVerifiedRecords(const NetworkManager& nm) {
         return nm.chain_store_ ? nm.chain_store_->verifiedRecords() : 0;
     }
@@ -531,6 +533,29 @@ struct NetworkManagerTestAccess {
         return nm.computeProportionalPayouts(balance, finder, finder_pct, finder_peer);
     }
     static RewardSystem& rewardSystem(NetworkManager& nm) { return nm.reward_system_; }
+    // Puzzle-address payout rule (ConsensusRules.h).
+    static void recvRewardAddr(NetworkManager& nm, const std::string& from, const std::string& addr) {
+        const std::string verb = "REWARDADDR", line = verb + ":" + addr;
+        nm.recvRewardAddr(NetworkManager::PeerLine{0, from, verb, addr, line});
+    }
+    static void recvPeerAddr(NetworkManager& nm, const std::string& from, const std::string& payload) {
+        const std::string verb = "PEERADDR", line = verb + ":" + payload;
+        nm.recvPeerAddr(NetworkManager::PeerLine{0, from, verb, payload, line});
+    }
+    static void rehydrateRewardAddresses(NetworkManager& nm) { nm.rehydrateRewardAddressesFromChain(); }
+    static uint64_t nextBlockHeight(const NetworkManager& nm) { return nm.nextBlockHeight(); }
+    // A block as an older node would mint it: the commitment carries
+    // `reward_address` whatever the rule says.
+    static bool mintBlockWithAddress(NetworkManager& nm, const std::string& start, const std::string& end,
+                                     uint64_t keys, const std::string& peer, const std::string& reward_address) {
+        KeyspaceBlock b = nm.buildKeyspaceBlock(start, end, keys, peer);
+        b.commitments.front().reward_address = reward_address;
+        return nm.ingestKeyspaceBlock(nm.getLocalAlias(), b, /*penalize_peer=*/false);
+    }
+    static KeyspaceBlock buildBlock(NetworkManager& nm, const std::string& start, const std::string& end, uint64_t keys,
+                                    const std::string& peer) {
+        return nm.buildKeyspaceBlock(start, end, keys, peer);
+    }
     // A self-minted block (as a completing node mints it) for `peer`'s range.
     static bool mintBlock(NetworkManager& nm, const std::string& start, const std::string& end, uint64_t keys,
                           const std::string& peer) {
